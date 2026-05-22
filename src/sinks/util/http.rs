@@ -73,7 +73,7 @@ use crate::aws::sign_request;
 use crate::{
     event::Event,
     http::{HttpClient, HttpError},
-    internal_events::{EndpointBytesSent, SinkRequestBuildError},
+    internal_events::{EndpointBytesSent, SinkRequestBuildError, http_client},
     sinks::prelude::*,
     template::Template,
 };
@@ -703,6 +703,10 @@ impl<Req: Clone + Send + Sync + 'static> RetryLogic for HttpRetryLogic<Req> {
         self.retry_strategy != RetryStrategy::None
     }
 
+    fn on_request_timeout(&self) {
+        emit!(http_client::HttpClientRequestTimedOut);
+    }
+
     fn should_retry_response(&self, response: &Self::Response) -> RetryAction<Self::Request> {
         let status = response.status();
         if !status.is_success() {
@@ -762,6 +766,10 @@ where
 
     fn is_retriable_timeout(&self) -> bool {
         self.retry_strategy != RetryStrategy::None
+    }
+
+    fn on_request_timeout(&self) {
+        emit!(http_client::HttpClientRequestTimedOut);
     }
 
     fn should_retry_response(&self, response: &Res) -> RetryAction<Req> {

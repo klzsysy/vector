@@ -96,6 +96,21 @@ impl InternalEvent for GotHttpWarning<'_> {
     }
 }
 
+#[derive(Debug, NamedInternalEvent)]
+pub struct HttpClientRequestTimedOut;
+
+impl InternalEvent for HttpClientRequestTimedOut {
+    fn emit(self) {
+        warn!(
+            message = "HTTP request timed out.",
+            error_type = error_type::REQUEST_FAILED,
+            stage = error_stage::PROCESSING,
+        );
+        counter!(CounterName::HttpClientErrorsTotal, "error_kind" => "request_timeout")
+            .increment(1);
+    }
+}
+
 /// Newtype placeholder to provide a formatter for the request and response body.
 struct FormatBody<'a, B>(&'a B);
 

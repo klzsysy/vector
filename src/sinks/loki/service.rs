@@ -7,6 +7,7 @@ use tracing::Instrument;
 
 use crate::{
     http::{Auth, HttpClient},
+    internal_events::http_client,
     sinks::{prelude::*, util::UriSerde},
 };
 
@@ -28,6 +29,10 @@ impl RetryLogic for LokiRetryLogic {
             },
             LokiError::HttpError { .. } => true,
         }
+    }
+
+    fn on_request_timeout(&self) {
+        emit!(http_client::HttpClientRequestTimedOut);
     }
 }
 

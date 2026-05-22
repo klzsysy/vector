@@ -53,6 +53,9 @@ pub trait RetryLogic: Clone + Send + Sync + 'static {
 
     /// Optional hook run when an error is determined to be retriable.
     fn on_retriable_error(&self, _error: &Self::Error) {}
+
+    /// Optional hook run when the request timeout elapses before a service call completes.
+    fn on_request_timeout(&self) {}
 }
 
 /// The jitter mode to use for retry backoff behavior.
@@ -185,6 +188,11 @@ where
                 RetryAction::Successful => None,
             },
             Err(error) => {
+                let request_timed_out = error.downcast_ref::<Elapsed>().is_some();
+                if request_timed_out {
+                    self.logic.on_request_timeout();
+                }
+
                 if self.remaining_attempts == 0 {
                     error!(message = "Retries exhausted; dropping the request.", %error);
                     return None;
@@ -202,7 +210,7 @@ where
                         );
                         None
                     }
-                } else if error.downcast_ref::<Elapsed>().is_some() {
+                } else if request_timed_out {
                     if self.logic.is_retriable_timeout() {
                         warn!(
                             "Request timed out. If this happens often while the events are actually reaching their destination, try decreasing `batch.max_bytes` and/or using `compression` if applicable. Alternatively `request.timeout_secs` can be increased."
@@ -260,7 +268,14 @@ impl<Request> RetryAction<Request> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fmt, time::Duration};
+    use std::{
+        fmt,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use tokio::time;
     use tokio_test::{assert_pending, assert_ready_err, assert_ready_ok, task};
@@ -329,11 +344,14 @@ mod tests {
 
         time::pause();
 
+        let timeouts = Arc::new(AtomicUsize::new(0));
         let policy = FibonacciRetryPolicy::new(
             5,
             Duration::from_secs(1),
             Duration::from_secs(10),
-            SvcRetryLogic,
+            TimeoutRetryLogic {
+                timeouts: Arc::clone(&timeouts),
+            },
             JitterMode::None,
         );
 
@@ -344,6 +362,7 @@ mod tests {
         let mut fut = task::spawn(svc.call("hello"));
         assert_request_eq!(handle, "hello").send_error(Elapsed::new());
         assert_pending!(fut.poll());
+        assert_eq!(timeouts.load(Ordering::Relaxed), 1);
 
         time::advance(Duration::from_secs(2)).await;
         assert_pending!(fut.poll());
@@ -457,6 +476,25 @@ mod tests {
 
         fn is_retriable_error(&self, error: &Self::Error) -> bool {
             error.0
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct TimeoutRetryLogic {
+        timeouts: Arc<AtomicUsize>,
+    }
+
+    impl RetryLogic for TimeoutRetryLogic {
+        type Error = Error;
+        type Request = &'static str;
+        type Response = &'static str;
+
+        fn is_retriable_error(&self, error: &Self::Error) -> bool {
+            error.0
+        }
+
+        fn on_request_timeout(&self) {
+            self.timeouts.fetch_add(1, Ordering::Relaxed);
         }
     }
 
